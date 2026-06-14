@@ -21,6 +21,20 @@ document.addEventListener("DOMContentLoaded", () => {
     const githubUrlInput = document.getElementById("github-url-input");
     const modalStatusMessage = document.getElementById("modal-status-message");
 
+    // Add Plugin elements
+    const openAddPluginBtn = document.getElementById("openAddPluginBtn");
+    const addPluginModalOverlay = document.getElementById("add-plugin-modal-overlay");
+    const closePluginModalBtn = document.getElementById("close-plugin-modal-btn");
+    const fetchPluginBtn = document.getElementById("fetch-plugin-btn");
+    const pluginGithubUrlInput = document.getElementById("plugin-github-url-input");
+    const pluginModalStatusMessage = document.getElementById("plugin-modal-status-message");
+    const pluginProgress = document.getElementById("plugin-progress");
+    const pluginProgressFill = document.getElementById("plugin-progress-fill");
+    const pluginProgressText = document.getElementById("plugin-progress-text");
+
+    // Plugins registry (in-memory)
+    let PLUGINS_DB = [];
+
     // Local UI state
     let state = {
         searchQuery: "",
@@ -40,13 +54,21 @@ document.addEventListener("DOMContentLoaded", () => {
     // Init App
     function init() {
         loadCustomSkills();
+        loadCustomPlugins();
         
-        // Auto-inject Command Code support to all skills
+        // Auto-inject Command Code & Codex support to all skills
         SKILLS_DB.forEach(skill => {
             if (!skill.commandcode && (skill.claude || skill.antigravity)) {
                 const sourceConfig = skill.claude || skill.antigravity;
                 skill.commandcode = {
                     path: `.commandcode/skills/${skill.id}/skill.md`,
+                    content: sourceConfig.content
+                };
+            }
+            if (!skill.codex && (skill.claude || skill.antigravity)) {
+                const sourceConfig = skill.claude || skill.antigravity;
+                skill.codex = {
+                    path: `.codex/skills/${skill.id}/SKILL.md`,
                     content: sourceConfig.content
                 };
             }
@@ -56,6 +78,7 @@ document.addEventListener("DOMContentLoaded", () => {
         renderPopularTags();
         setupEventListeners();
         setupAddSkillModal();
+        setupAddPluginModal();
     }
 
     // Render Popular Tags under Search
@@ -94,13 +117,19 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (state.platform === "claude") return skill.claude;
                 if (state.platform === "antigravity") return skill.antigravity;
                 if (state.platform === "commandcode") return skill.commandcode;
+                if (state.platform === "codex") return skill.codex;
                 return true;
             });
         }
 
         // Category Filter
         if (state.category !== "all") {
-            filtered = filtered.filter(skill => skill.category === state.category);
+            if (state.category === "Plugins") {
+                // Special filter: show only skills that belong to a plugin
+                filtered = filtered.filter(skill => skill.pluginId);
+            } else {
+                filtered = filtered.filter(skill => skill.category === state.category);
+            }
         }
 
         // Process Text Search Scoring
@@ -169,6 +198,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const hasClaude = !!skill.claude;
             const hasAg = !!skill.antigravity;
             const hasCmd = !!skill.commandcode;
+            const hasCodex = !!skill.codex;
             
             // Highlight text if search query exists
             let nameHtml = escapeHtml(skill.name);
@@ -180,6 +210,9 @@ document.addEventListener("DOMContentLoaded", () => {
                 descHtml = descHtml.replace(regex, '<span class="search-highlight">$1</span>');
             }
 
+            // Plugin badge if skill belongs to a plugin
+            const pluginBadgeHtml = skill.pluginId ? `<span class="plugin-badge" data-tooltip="Part of plugin: ${escapeHtml(skill.pluginName || skill.pluginId)}">🔌 Plugin</span>` : "";
+
             return `
                 <div class="skill-card" data-id="${skill.id}">
                     <div class="card-top">
@@ -190,11 +223,15 @@ document.addEventListener("DOMContentLoaded", () => {
                         <p class="skill-desc">${descHtml}</p>
                     </div>
                     <div class="card-bottom">
-                        <span class="card-category">${escapeHtml(skill.category)}</span>
+                        <div style="display:flex; align-items:center; gap:0.5rem;">
+                            <span class="card-category">${escapeHtml(skill.category)}</span>
+                            ${pluginBadgeHtml}
+                        </div>
                         <div class="card-platforms">
                             ${hasClaude ? `<span class="platform-dot dot-claude" data-tooltip="Claude Code supported"></span>` : ""}
                             ${hasAg ? `<span class="platform-dot dot-ag" data-tooltip="Antigravity CLI supported"></span>` : ""}
                             ${hasCmd ? `<span class="platform-dot dot-cmd" data-tooltip="Command Code supported"></span>` : ""}
+                            ${hasCodex ? `<span class="platform-dot dot-codex" data-tooltip="Codex CLI supported"></span>` : ""}
                         </div>
                     </div>
                 </div>
@@ -214,13 +251,15 @@ document.addEventListener("DOMContentLoaded", () => {
     // Open Skill Detail Drawer
     function openSkillDrawer(skill) {
         state.activeSkill = skill;
-        // Default to Claude setup if available, otherwise Antigravity, then commandcode
+        // Default to Claude setup if available, otherwise Antigravity, then Command Code, then Codex
         if (skill.claude) {
             state.detailTab = "claude";
         } else if (skill.antigravity) {
             state.detailTab = "antigravity";
-        } else {
+        } else if (skill.commandcode) {
             state.detailTab = "commandcode";
+        } else {
+            state.detailTab = "codex";
         }
 
         drawerOverlay.classList.add("open");
@@ -304,6 +343,25 @@ document.addEventListener("DOMContentLoaded", () => {
                     script = `mkdir -p ~/.commandcode/skills/${id} && cat << 'EOF' > ~/.commandcode/skills/${id}/skill.md\n${config.content}\nEOF`;
                 }
             }
+        } else if (platform === "codex") {
+            if (state.installScope === "project") {
+                installPath = `.codex/skills/${id}/SKILL.md`;
+                if (state.osEnv === "powershell") {
+                    script = `New-Item -ItemType Directory -Force -Path .codex/skills/${id};\n@'\n${config.content}\n'@ | Out-File -FilePath .codex/skills/${id}/SKILL.md -Encoding utf8`;
+                } else {
+                    script = `mkdir -p .codex/skills/${id} && cat << 'EOF' > .codex/skills/${id}/SKILL.md\n${config.content}\nEOF`;
+                }
+            } else { // global
+                installPath = state.osEnv === "powershell" 
+                    ? `$HOME\\.codex\\skills\\${id}\\SKILL.md` 
+                    : `~/.codex/skills/${id}/SKILL.md`;
+
+                if (state.osEnv === "powershell") {
+                    script = `New-Item -ItemType Directory -Force -Path $HOME\\.codex\\skills\\${id};\n@'\n${config.content}\n'@ | Out-File -FilePath $HOME\\.codex\\skills\\${id}\\SKILL.md -Encoding utf8`;
+                } else {
+                    script = `mkdir -p ~/.codex/skills/${id} && cat << 'EOF' > ~/.codex/skills/${id}/SKILL.md\n${config.content}\nEOF`;
+                }
+            }
         }
 
         return { path: installPath, script: script };
@@ -317,12 +375,29 @@ document.addEventListener("DOMContentLoaded", () => {
         const hasClaude = !!skill.claude;
         const hasAg = !!skill.antigravity;
         const hasCmd = !!skill.commandcode;
+        const hasCodex = !!skill.codex;
         const activePlatform = state.detailTab;
         const skillConfig = skill[activePlatform];
 
         const { path, script } = generateInstallScript(skill, activePlatform);
 
+        // Plugin info banner (if skill belongs to a plugin)
+        const pluginBanner = skill.pluginId ? (() => {
+            const plugin = PLUGINS_DB.find(p => p.id === skill.pluginId);
+            if (!plugin) return '';
+            return `
+                <div class="plugin-info-banner" id="pluginBannerLink" data-plugin-id="${escapeHtml(plugin.id)}">
+                    <span class="plugin-icon">🔌</span>
+                    <div class="plugin-meta">
+                        <strong>Part of: ${escapeHtml(plugin.name)}</strong>
+                        <span>by ${escapeHtml(plugin.author)} • ${plugin.skillCount} skill${plugin.skillCount === 1 ? '' : 's'} • v${escapeHtml(plugin.version)}</span>
+                    </div>
+                </div>
+            `;
+        })() : '';
+
         drawerContent.innerHTML = `
+            ${pluginBanner}
             <div class="detail-header">
                 <div class="detail-source">${escapeHtml(skill.source)}</div>
                 <h2 class="detail-title">${escapeHtml(skill.name)}</h2>
@@ -355,6 +430,11 @@ document.addEventListener("DOMContentLoaded", () => {
                     ${hasCmd ? `
                         <button class="tab-btn ${activePlatform === 'commandcode' ? 'active' : ''}" id="tabCmdBtn">
                             Command Code
+                        </button>
+                    ` : ""}
+                    ${hasCodex ? `
+                        <button class="tab-btn ${activePlatform === 'codex' ? 'active' : ''}" id="tabCodexBtn">
+                            Codex CLI
                         </button>
                     ` : ""}
                 </div>
@@ -436,6 +516,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const tabClaudeBtn = document.getElementById("tabClaudeBtn");
         const tabAgBtn = document.getElementById("tabAgBtn");
         const tabCmdBtn = document.getElementById("tabCmdBtn");
+        const tabCodexBtn = document.getElementById("tabCodexBtn");
         const optPowerShell = document.getElementById("optPowerShell");
         const optBash = document.getElementById("optBash");
         const optProject = document.getElementById("optProject");
@@ -461,6 +542,34 @@ document.addEventListener("DOMContentLoaded", () => {
             tabCmdBtn.addEventListener("click", () => {
                 state.detailTab = "commandcode";
                 renderDrawerContent();
+            });
+        }
+        if (tabCodexBtn) {
+            tabCodexBtn.addEventListener("click", () => {
+                state.detailTab = "codex";
+                renderDrawerContent();
+            });
+        }
+
+        // Plugin banner click — filter to plugin skills
+        const pluginBannerLink = document.getElementById("pluginBannerLink");
+        if (pluginBannerLink) {
+            pluginBannerLink.addEventListener("click", () => {
+                const pluginId = pluginBannerLink.getAttribute("data-plugin-id");
+                closeSkillDrawer();
+                // Set search to filter by plugin source
+                const plugin = PLUGINS_DB.find(p => p.id === pluginId);
+                if (plugin) {
+                    searchInput.value = plugin.name;
+                    state.searchQuery = plugin.name;
+                    clearSearchBtn.style.display = "flex";
+                    // Switch to Plugins category
+                    categoryChips.querySelector(".chip.active").classList.remove("active");
+                    const pluginChip = categoryChips.querySelector('[data-category="Plugins"]');
+                    if (pluginChip) pluginChip.classList.add("active");
+                    state.category = "Plugins";
+                    renderSkills();
+                }
             });
         }
 
@@ -567,6 +676,63 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }
 
+    // Load custom plugins from localStorage
+    function loadCustomPlugins() {
+        const stored = localStorage.getItem("customPlugins");
+        if (stored) {
+            try {
+                const plugins = JSON.parse(stored);
+                plugins.forEach(plugin => {
+                    if (!PLUGINS_DB.some(p => p.id === plugin.id)) {
+                        PLUGINS_DB.push(plugin);
+                    }
+                    // Inject plugin skills into SKILLS_DB
+                    plugin.skills.forEach(skill => {
+                        if (!SKILLS_DB.some(s => s.id === skill.id)) {
+                            SKILLS_DB.push(skill);
+                        }
+                    });
+                });
+            } catch (e) {
+                console.error("Failed to load custom plugins", e);
+            }
+        }
+    }
+
+    // Save custom plugin to localStorage
+    function saveCustomPlugin(plugin) {
+        let plugins = [];
+        const stored = localStorage.getItem("customPlugins");
+        if (stored) {
+            try {
+                plugins = JSON.parse(stored);
+            } catch (e) {}
+        }
+
+        // Remove existing with same id if any, to update
+        plugins = plugins.filter(p => p.id !== plugin.id);
+        plugins.push(plugin);
+        localStorage.setItem("customPlugins", JSON.stringify(plugins));
+
+        // Add to in-memory PLUGINS_DB
+        if (!PLUGINS_DB.some(p => p.id === plugin.id)) {
+            PLUGINS_DB.push(plugin);
+        } else {
+            const idx = PLUGINS_DB.findIndex(p => p.id === plugin.id);
+            PLUGINS_DB[idx] = plugin;
+        }
+
+        // Inject plugin skills into SKILLS_DB
+        plugin.skills.forEach(skill => {
+            if (!SKILLS_DB.some(s => s.id === skill.id)) {
+                SKILLS_DB.push(skill);
+            } else {
+                const idx = SKILLS_DB.findIndex(s => s.id === skill.id);
+                SKILLS_DB[idx] = skill;
+            }
+        });
+    }
+
     // Add Skill Modal Logic
     function setupAddSkillModal() {
         if (!openAddSkillBtn) return;
@@ -638,6 +804,10 @@ document.addEventListener("DOMContentLoaded", () => {
                     },
                     commandcode: {
                         path: `.commandcode/skills/${skillId}/skill.md`,
+                        content: content
+                    },
+                    codex: {
+                        path: `.codex/skills/${skillId}/SKILL.md`,
                         content: content
                     }
                 };
@@ -725,6 +895,275 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         }
         return data;
+    }
+
+    // Fetch plugin metadata from GitHub repo — smart discovery across multiple locations
+    async function fetchPluginJson(url) {
+        const parsed = parseGitHubUrl(url);
+        if (!parsed) {
+            throw new Error('Invalid GitHub URL. Please provide a valid repository link.');
+        }
+
+        const { owner, repo } = parsed;
+        const branches = ['main', 'master'];
+
+        // Manifest locations to check, in priority order
+        const manifestPaths = [
+            'plugin.json',
+            '.claude-plugin/plugin.json',
+            '.codex-plugin/plugin.json',
+            'package.json'
+        ];
+
+        for (const branch of branches) {
+            for (const manifestPath of manifestPaths) {
+                const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${manifestPath}`;
+                try {
+                    const response = await fetch(rawUrl);
+                    if (response.ok) {
+                        const json = await response.json();
+                        // For package.json, only use it if it looks like a plugin (has skills dir or keywords)
+                        if (manifestPath === 'package.json' && !json.name) continue;
+                        // Normalize author field (can be string or object)
+                        if (json.author && typeof json.author === 'object') {
+                            json.author = json.author.name || owner;
+                        }
+                        return { owner, repo, branch, pluginData: json, manifestPath };
+                    }
+                } catch (error) {
+                    if (error.message === 'Failed to fetch') {
+                        throw new Error('Network error or CORS issue. Check your connection.');
+                    }
+                    if (error.message && error.message.includes('Rate limit')) {
+                        throw new Error('Rate limit exceeded. Please try again later.');
+                    }
+                    // JSON parse errors or 404s — just try next location
+                    continue;
+                }
+            }
+        }
+        throw new Error('No plugin manifest found. Looked for plugin.json, .claude-plugin/plugin.json, .codex-plugin/plugin.json, and package.json on main/master branches.');
+    }
+
+    // Discover skill names from the GitHub skills/ directory
+    async function discoverSkillNames(owner, repo, branch) {
+        // Use GitHub Contents API to list the skills/ directory
+        const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/skills?ref=${branch}`;
+        try {
+            const response = await fetch(apiUrl);
+            if (response.ok) {
+                const items = await response.json();
+                // Filter to directories only (each skill is a subdirectory)
+                return items
+                    .filter(item => item.type === 'dir')
+                    .map(item => item.name);
+            }
+        } catch (error) {
+            console.warn('Could not auto-discover skills from skills/ directory:', error);
+        }
+        return [];
+    }
+
+    // Fetch all skills listed in a plugin's manifest (or auto-discovered)
+    async function fetchPluginSkills(owner, repo, branch, skillNames, onProgress) {
+        const skills = [];
+        for (let i = 0; i < skillNames.length; i++) {
+            const skillName = skillNames[i];
+            if (onProgress) onProgress(i, skillNames.length, skillName);
+
+            // Try multiple file name conventions: SKILL.md, skill.md
+            const fileCandidates = [
+                `skills/${skillName}/SKILL.md`,
+                `skills/${skillName}/skill.md`
+            ];
+
+            let fetched = false;
+            for (const filePath of fileCandidates) {
+                const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${filePath}`;
+                try {
+                    const response = await fetch(rawUrl);
+                    if (response.ok) {
+                        const content = await response.text();
+                        skills.push({ name: skillName, content });
+                        fetched = true;
+                        break;
+                    }
+                } catch (error) {
+                    // Try next candidate
+                }
+            }
+            if (!fetched) {
+                console.warn(`Could not fetch skill: ${skillName} (tried SKILL.md and skill.md)`);
+            }
+        }
+        if (onProgress) onProgress(skillNames.length, skillNames.length, 'Done');
+        return skills;
+    }
+
+    // Add Plugin Modal Logic
+    function setupAddPluginModal() {
+        if (!openAddPluginBtn) return;
+
+        openAddPluginBtn.addEventListener("click", () => {
+            addPluginModalOverlay.classList.remove("hidden");
+            pluginGithubUrlInput.value = "";
+            pluginModalStatusMessage.className = "status-message";
+            pluginModalStatusMessage.textContent = "";
+            pluginProgress.classList.add("hidden");
+            pluginProgressFill.style.width = "0%";
+            pluginGithubUrlInput.focus();
+        });
+
+        const closePluginModal = () => {
+            addPluginModalOverlay.classList.add("hidden");
+        };
+
+        closePluginModalBtn.addEventListener("click", closePluginModal);
+        addPluginModalOverlay.addEventListener("click", (e) => {
+            if (e.target === addPluginModalOverlay) closePluginModal();
+        });
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && !addPluginModalOverlay.classList.contains("hidden")) {
+                closePluginModal();
+            }
+        });
+
+        fetchPluginBtn.addEventListener("click", async () => {
+            const url = pluginGithubUrlInput.value.trim();
+            if (!url) return;
+
+            const btnText = fetchPluginBtn.querySelector(".btn-text");
+            const spinner = fetchPluginBtn.querySelector(".spinner");
+
+            // UI Loading state
+            btnText.classList.add("hidden");
+            spinner.classList.remove("hidden");
+            fetchPluginBtn.disabled = true;
+            pluginModalStatusMessage.className = "status-message";
+            pluginModalStatusMessage.textContent = "";
+            pluginProgress.classList.remove("hidden");
+            pluginProgressFill.style.width = "5%";
+            pluginProgressText.textContent = "Fetching plugin metadata...";
+
+            try {
+                // Step 1: Fetch plugin manifest
+                const { owner, repo, branch, pluginData, manifestPath } = await fetchPluginJson(url);
+
+                if (!pluginData.name) {
+                    throw new Error(`Invalid manifest (${manifestPath}): missing "name" field.`);
+                }
+
+                pluginProgressFill.style.width = "15%";
+                
+                // Step 1.5: Discover skills
+                let skillNames = pluginData.skills || [];
+                if (!Array.isArray(skillNames) || skillNames.length === 0) {
+                    pluginProgressText.textContent = "Discovering skills...";
+                    skillNames = await discoverSkillNames(owner, repo, branch);
+                }
+
+                if (skillNames.length === 0) {
+                    throw new Error('No skills listed in manifest or found in skills/ directory.');
+                }
+
+                pluginProgressFill.style.width = "20%";
+                pluginProgressText.textContent = `Found ${skillNames.length} skill(s). Fetching...`;
+
+                // Step 2: Fetch each skill
+                const fetchedSkills = await fetchPluginSkills(owner, repo, branch, skillNames, (current, total, name) => {
+                    const pct = 20 + Math.round((current / total) * 70);
+                    pluginProgressFill.style.width = `${pct}%`;
+                    if (current < total) {
+                        pluginProgressText.textContent = `Loading skill ${current + 1}/${total}: ${name}...`;
+                    }
+                });
+
+                if (fetchedSkills.length === 0) {
+                    throw new Error('No skills could be fetched from this plugin repository.');
+                }
+
+                pluginProgressFill.style.width = "95%";
+                pluginProgressText.textContent = "Building plugin...";
+
+                // Step 3: Construct plugin + skill objects
+                const pluginId = `${owner}-${repo}-${pluginData.name}`.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+                const skillObjects = fetchedSkills.map(fetched => {
+                    const parsed = parseFrontmatter(fetched.content);
+                    const sName = parsed.name || fetched.name;
+                    const sId = `${pluginId}-${sName}`.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+                    return {
+                        id: sId,
+                        name: sName,
+                        trigger: parsed.trigger || parsed.activation || `/${sName}`,
+                        description: parsed.description || `Skill from plugin: ${pluginData.name}`,
+                        category: parsed.category || pluginData.category || "Community",
+                        tags: [
+                            ...(parsed.tags ? (typeof parsed.tags === 'string' ? parsed.tags.split(',').map(s => s.trim()) : parsed.tags) : []),
+                            "plugin",
+                            owner
+                        ],
+                        source: `${owner}/${repo}`,
+                        usage: parsed.usage || `Part of plugin: ${pluginData.name}`,
+                        pluginId: pluginId,
+                        pluginName: pluginData.name,
+                        claude: {
+                            path: `.claude/skills/${sName}/SKILL.md`,
+                            content: fetched.content
+                        },
+                        antigravity: {
+                            path: `.antigravitycli/skills/${sName}/SKILL.md`,
+                            content: fetched.content
+                        },
+                        commandcode: {
+                            path: `.commandcode/skills/${sId}/skill.md`,
+                            content: fetched.content
+                        },
+                        codex: {
+                            path: `.codex/skills/${sId}/SKILL.md`,
+                            content: fetched.content
+                        }
+                    };
+                });
+
+                const pluginObj = {
+                    id: pluginId,
+                    name: pluginData.name,
+                    description: pluginData.description || `Plugin from ${owner}/${repo}`,
+                    version: pluginData.version || "1.0.0",
+                    author: pluginData.author || owner,
+                    source: `${owner}/${repo}`,
+                    sourceUrl: url,
+                    category: pluginData.category || "Community",
+                    tags: pluginData.tags || ["plugin", owner],
+                    skillCount: skillObjects.length,
+                    skills: skillObjects
+                };
+
+                saveCustomPlugin(pluginObj);
+
+                // Re-render
+                renderSkills();
+                renderPopularTags();
+
+                pluginProgressFill.style.width = "100%";
+                pluginProgressText.textContent = `Imported ${skillObjects.length} skill(s) from "${pluginData.name}"!`;
+                pluginModalStatusMessage.textContent = "Plugin imported successfully!";
+                pluginModalStatusMessage.classList.add("success", "show");
+
+                setTimeout(() => closePluginModal(), 2000);
+
+            } catch (error) {
+                pluginModalStatusMessage.textContent = error.message;
+                pluginModalStatusMessage.classList.add("error", "show");
+                pluginProgress.classList.add("hidden");
+            } finally {
+                btnText.classList.remove("hidden");
+                spinner.classList.add("hidden");
+                fetchPluginBtn.disabled = false;
+            }
+        });
     }
 
     // Set up general Event Listeners
